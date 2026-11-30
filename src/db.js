@@ -1,0 +1,21 @@
+const { Sequelize, DataTypes: D } = require('sequelize');
+const config = require('./config');
+const db = new Sequelize(config.DATABASE_URL, { dialect: 'postgres', logging: false, timezone: '+00:00', pool: { max: 15, min: 0, acquire: 15000 }, dialectOptions: { ...(config.DB_SSL === 'true' ? { ssl: { require: true, rejectUnauthorized: true } } : {}), statement_timeout: 15000, idle_in_transaction_session_timeout: 15000 } });
+const uuid = () => ({ type: D.UUID, allowNull: false });
+const str = (length = 255) => ({ type: D.STRING(length), allowNull: false });
+const money = () => ({ type: D.DECIMAL(14, 2), allowNull: false });
+function model(name, tableName, fields) { return db.define(name, { id: { type: D.UUID, primaryKey: true, defaultValue: D.UUIDV4 }, ...fields }, { tableName, underscored: true, timestamps: true }); }
+const User = model('User', 'users', { fullName: str(120), email: str(254), passwordHash: str(), role: str(16), phone: D.STRING(30), avatarUrl: D.TEXT, isActive: { type: D.BOOLEAN, defaultValue: true } });
+const RefreshToken = model('RefreshToken', 'refresh_tokens', { userId: uuid(), tokenHash: str(64), familyId: uuid(), expiresAt: D.DATE, revokedAt: D.DATE, replacedByTokenId: D.UUID });
+const PasswordResetToken = model('PasswordResetToken', 'password_reset_tokens', { userId: uuid(), tokenHash: str(64), expiresAt: D.DATE, usedAt: D.DATE });
+const Category = model('Category', 'categories', { name: str(80), slug: str(80) });
+const Event = model('Event', 'events', { organizerId: uuid(), categoryId: uuid(), title: str(200), description: { type: D.TEXT, allowNull: false }, venueName: str(200), address: str(500), city: str(100), imageUrl: D.TEXT, startsAt: D.DATE, endsAt: D.DATE, timezone: str(80), status: { ...str(16), defaultValue: 'DRAFT' }, currency: { ...str(3), defaultValue: 'PKR' }, publishedAt: D.DATE, cancelledAt: D.DATE });
+const TicketType = model('TicketType', 'ticket_types', { eventId: uuid(), name: str(16), price: money(), capacity: D.INTEGER, soldQuantity: { type: D.INTEGER, defaultValue: 0 }, isActive: { type: D.BOOLEAN, defaultValue: true } });
+const Booking = model('Booking', 'bookings', { bookingReference: str(40), userId: uuid(), eventId: uuid(), status: { ...str(16), defaultValue: 'CONFIRMED' }, currency: str(3), subtotal: money(), totalAmount: money(), paymentStatus: { ...str(16), defaultValue: 'UNPAID' }, idempotencyKey: str(128), requestHash: str(64), confirmedAt: D.DATE, cancelledAt: D.DATE });
+const BookingItem = model('BookingItem', 'booking_items', { bookingId: uuid(), ticketTypeId: uuid(), ticketTypeName: str(16), quantity: D.INTEGER, unitPrice: money(), lineTotal: money() });
+const Ticket = model('Ticket', 'tickets', { bookingItemId: uuid(), ticketCode: str(64), status: { ...str(16), defaultValue: 'VALID' } });
+const Notification = model('Notification', 'notifications', { userId: uuid(), type: str(50), title: str(200), message: { type: D.TEXT, allowNull: false }, data: { type: D.JSONB, defaultValue: {} }, readAt: D.DATE });
+Event.hasMany(TicketType, { as: 'ticketTypes', foreignKey: 'eventId' }); Event.belongsTo(Category, { as: 'category', foreignKey: 'categoryId' });
+Booking.hasMany(BookingItem, { as: 'items', foreignKey: 'bookingId' }); Booking.belongsTo(Event, { as: 'event', foreignKey: 'eventId' });
+BookingItem.hasMany(Ticket, { as: 'tickets', foreignKey: 'bookingItemId' }); Ticket.belongsTo(BookingItem, { as: 'item', foreignKey: 'bookingItemId' }); BookingItem.belongsTo(Booking, { as: 'booking', foreignKey: 'bookingId' });
+module.exports = { db, User, RefreshToken, PasswordResetToken, Category, Event, TicketType, Booking, BookingItem, Ticket, Notification };

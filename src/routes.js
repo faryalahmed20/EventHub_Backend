@@ -1,0 +1,57 @@
+const { schemas: s } = require('./validation');
+const { auth } = require('./auth');
+const { events } = require('./events');
+const { bookings } = require('./bookings');
+const { db, Notification } = require('./db');
+const { userView, paged, pageOptions, ensure } = require('./lib');
+const routeDefinitions = [];
+function route(method, path, purpose, role, handler, options = {}) { routeDefinitions.push({ method, path, purpose, role, handler, ...options }); }
+route('get', '/health', 'Process liveness', 'PUBLIC', async () => ({ status: 'ok' }));
+route('get', '/ready', 'Database readiness', 'PUBLIC', async () => { try { await db.authenticate(); } catch { ensure(false, 503, 'NOT_READY', 'Database unavailable'); } return { status: 'ready' }; });
+route('post', '/auth/register', 'Register an account and issue tokens', 'PUBLIC', auth.register, { body: s.register, status: 201 });
+route('post', '/auth/login', 'Sign in with the selected role', 'PUBLIC', auth.login, { body: s.login });
+route('post', '/auth/refresh', 'Rotate refresh token and issue access token', 'PUBLIC', auth.refresh, { body: s.token });
+route('post', '/auth/logout', 'Revoke the supplied refresh-token family', 'PUBLIC', auth.logout, { body: s.token });
+route('post', '/auth/forgot-password', 'Send a password reset email if account exists', 'PUBLIC', auth.forgot, { body: s.forgot });
+route('post', '/auth/reset-password', 'Consume reset token and revoke all sessions', 'PUBLIC', auth.reset, { body: s.reset });
+route('get', '/auth/me', 'Read the signed-in account', 'AUTHENTICATED', async ({ user }) => userView(user));
+route('get', '/users/me', 'Read the signed-in profile', 'AUTHENTICATED', async ({ user }) => userView(user));
+route('patch', '/users/me', 'Update profile fields', 'AUTHENTICATED', auth.profile, { body: s.profile });
+route('patch', '/users/me/password', 'Change password and revoke all sessions', 'AUTHENTICATED', auth.password, { body: s.password });
+route('get', '/categories', 'List event categories', 'PUBLIC', events.categories);
+route('get', '/events', 'Search published events; price filters use active starting price', 'PUBLIC', events.list, { query: s.eventsQuery, paginated: true });
+route('get', '/events/:eventId', 'Read a published event and derived availability', 'PUBLIC', events.get);
+route('get', '/events/:eventId/ticket-types', 'Read ticket prices and current availability', 'PUBLIC', events.types);
+route('get', '/organizer/events', 'List owned events including drafts', 'ORGANIZER', events.organizerList, { query: s.organizerQuery, paginated: true });
+route('post', '/organizer/events', 'Create a draft with optional General/VIP types', 'ORGANIZER', events.create, { body: s.event, status: 201 });
+route('get', '/organizer/events/:eventId', 'Read an owned event', 'ORGANIZER', events.organizerGet);
+route('patch', '/organizer/events/:eventId', 'Update an owned future event', 'ORGANIZER', events.update, { body: s.eventPatch });
+route('delete', '/organizer/events/:eventId', 'Delete an owned draft without bookings', 'ORGANIZER', events.remove);
+route('post', '/organizer/events/:eventId/publish', 'Validate and publish an owned event', 'ORGANIZER', events.publish);
+route('post', '/organizer/events/:eventId/cancel', 'Atomically cancel event, reservations and tickets', 'ORGANIZER', events.cancel);
+route('post', '/organizer/events/:eventId/ticket-types', 'Add a General or VIP ticket type', 'ORGANIZER', events.addType, { body: s.ticket, status: 201 });
+route('patch', '/organizer/events/:eventId/ticket-types/:ticketTypeId', 'Update ticket price, capacity or active state', 'ORGANIZER', events.updateType, { body: s.ticketPatch });
+route('delete', '/organizer/events/:eventId/ticket-types/:ticketTypeId', 'Delete a ticket type without historical bookings', 'ORGANIZER', events.removeType);
+route('get', '/organizer/events/:eventId/bookings', 'List owned event reservations without ticket secrets', 'ORGANIZER', events.bookings, { query: s.pagination.strict(), paginated: true });
+route('get', '/organizer/events/:eventId/stats', 'Read reservations, capacity and unpaid value statistics', 'ORGANIZER', events.stats);
+route('post', '/bookings/quote', 'Calculate authoritative totals without reserving stock', 'USER', bookings.quote, { body: s.booking });
+route('post', '/bookings', 'Reserve tickets atomically; replay matching idempotency keys', 'USER', bookings.create, { body: s.booking, status: 201, idempotency: true });
+route('get', '/bookings', 'List owned bookings', 'AUTHENTICATED', bookings.list, { query: s.bookingsQuery, paginated: true });
+route('get', '/bookings/:bookingId', 'Read an owned booking and price snapshots', 'AUTHENTICATED', bookings.get);
+route('get', '/bookings/:bookingId/tickets', 'Read individual tickets and QR payloads', 'AUTHENTICATED', bookings.tickets);
+route('post', '/bookings/:bookingId/cancel', 'Cancel an owned booking before start; safely repeat', 'AUTHENTICATED', bookings.cancel);
+route('get', '/tickets/:ticketId', 'Read an owned individual ticket', 'AUTHENTICATED', bookings.ticket);
+route('get', '/notifications', 'List own notifications, optionally filtered by unread state', 'AUTHENTICATED', async ({ user, query }) => {
+  const { Op } = require('sequelize');
+  const { rows, count } = await Notification.findAndCountAll({ where: { userId: user.id, ...(query.unread === 'true' ? { readAt: null } : query.unread === 'false' ? { readAt: { [Op.ne]: null } } : {}) }, ...pageOptions(query), order: [['createdAt', 'DESC'], ['id', 'ASC']] });
+  return paged(rows, count, query);
+}, { query: s.notificationsQuery, paginated: true });
+route('get', '/notifications/unread-count', 'Count own unread notifications', 'AUTHENTICATED', async ({ user }) => ({ unreadCount: await Notification.count({ where: { userId: user.id, readAt: null } }) }));
+route('patch', '/notifications/read-all', 'Mark all own unread notifications as read', 'AUTHENTICATED', async ({ user }) => {
+  const [updatedCount] = await Notification.update({ readAt: new Date() }, { where: { userId: user.id, readAt: null } }); return { updatedCount };
+});
+route('patch', '/notifications/:notificationId/read', 'Mark one owned notification as read', 'AUTHENTICATED', async ({ user, params }) => {
+  await Notification.update({ readAt: new Date() }, { where: { id: params.notificationId, userId: user.id, readAt: null } });
+  const n = await Notification.findOne({ where: { id: params.notificationId, userId: user.id } }); ensure(n, 404, 'NOT_FOUND', 'Notification not found'); return n;
+});
+module.exports = { routeDefinitions };
